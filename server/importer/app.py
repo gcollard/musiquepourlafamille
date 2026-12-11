@@ -259,6 +259,195 @@ async def trigger_scan(username: str, token: str, salt: str) -> None:
         log.warning("could not trigger a Navidrome scan; the scheduled scan will pick the file up")
 
 
+# MARK: - Upload from the phone
+
+# YouTube blocks this server's address, so the phone downloads the song itself and
+# sends the audio here; the server only converts, tags, files and scans it.
+MAX_UPLOAD_BYTES = 80 * 1024 * 1024
+
+
+@app.post("/api/upload")
+async def upload(
+    request: Request,
+    u: str,
+    t: str,
+    s: str,
+    videoId: str,
+    title: str,
+    artist: str,
+    album: str | None = None,
+    thumbnailUrl: str | None = None,
+) -> dict:
+    """The body is the raw audio file (m4a, as YouTube serves it). The song's
+    details come from the search result the user picked."""
+    await require_auth(u, t, s)
+    song = ImportRequest(videoId=videoId, title=title, artist=artist, album=album, thumbnailUrl=thumbnailUrl)
+
+    scratch = Path("/tmp/import") / secrets.token_hex(8)
+    scratch.mkdir(parents=True, exist_ok=True)
+    try:
+        received = scratch / "upload.bin"
+        size = 0
+        with received.open("wb") as handle:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(413, "Fichier trop volumineux.")
+                handle.write(chunk)
+        if size == 0:
+            raise HTTPException(400, "Aucun fichier reçu.")
+
+        converted = scratch / "song.mp3"
+        await convert_to_mp3(received, converted)
+
+        target = (
+            MUSIC_DIR / safe_name(song.artist) / safe_name(album_of(song)) / f"{safe_name(song.artist)} - {safe_name(song.title)}.mp3"
+        )
+        if target.exists():
+            # Already in the library (imported twice, or from two phones): keep the file the family has.
+            log.info("upload of %s – %s skipped: %s already exists", song.artist, song.title, target)
+            return {"state": "done", "existing": True}
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(converted, target)
+        await tag(target, song)
+        await trigger_scan(u, t, s)
+        log.info("uploaded %s – %s to %s (%d bytes received)", song.artist, song.title, target, size)
+        return {"state": "done"}
+    except HTTPException:
+        raise
+    except Exception as error:
+        log.exception("upload failed for %s", videoId)
+        raise HTTPException(500, f"Conversion impossible : {error}")
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+async def convert_to_mp3(source: Path, destination: Path) -> None:
+    """mp3 plays everywhere and Navidrome reads its tags reliably."""
+    process = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-y", "-loglevel", "error", "-i", str(source), "-vn",
+        "-codec:a", "libmp3lame", "-q:a", "2", str(destination),
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, stderr = await process.communicate()
+    if process.returncode != 0 or not destination.exists():
+        raise RuntimeError(stderr.decode(errors="replace").strip()[-200:] or "ffmpeg a échoué")
+
+
+# MARK: - Delete from the library
+
+AUDIO_SUFFIXES = {".mp3", ".m4a", ".flac", ".ogg", ".opus", ".wav", ".aac"}
+
+
+class DeleteRequest(BaseModel):
+    ids: list[str]
+
+
+@app.post("/api/delete")
+async def delete_songs(request: DeleteRequest, u: str, t: str, s: str) -> dict:
+    """Deletes songs' files from the music folder. Navidrome has no way to do this, and the
+    files are shared by the whole family, so only an administrator may. A song is found by its
+    tags (Navidrome's own `path` is built from tags, not the real file name)."""
+    if not 0 < len(request.ids) <= 500:
+        raise HTTPException(400, "Liste de titres invalide.")
+    async with httpx.AsyncClient(timeout=20) as client:
+        await verify_credentials(client, u, t, s)
+        await require_admin(client, u, t, s)
+        songs = [await fetch_song(client, song_id, u, t, s) for song_id in request.ids]
+
+    deleted, missing = [], []
+    for song_id, song in zip(request.ids, songs):
+        files = await asyncio.to_thread(find_song_files, song) if song else []
+        if not files:
+            missing.append(song_id)
+            continue
+        for file in files:
+            file.unlink()
+            remove_empty_parents(file.parent)
+            log.info("deleted %s (%s – %s)", file, song and song.get("artist"), song and song.get("title"))
+        deleted.append(song_id)
+
+    if deleted:
+        await trigger_scan(u, t, s)
+    return {"deleted": deleted, "missing": missing}
+
+
+async def require_admin(client: httpx.AsyncClient, username: str, token: str, salt: str) -> None:
+    try:
+        response = await client.get(
+            f"{NAVIDROME_URL}/rest/getUser", params={**subsonic_auth(username, token, salt), "username": username}
+        )
+        is_admin = bool(response.json()["subsonic-response"]["user"].get("adminRole"))
+    except Exception:
+        raise HTTPException(502, "Navidrome n’a pas répondu.")
+    if not is_admin:
+        raise HTTPException(403, "Seul un administrateur peut supprimer des fichiers du serveur.")
+
+
+async def fetch_song(client: httpx.AsyncClient, song_id: str, username: str, token: str, salt: str) -> dict | None:
+    try:
+        response = await client.get(
+            f"{NAVIDROME_URL}/rest/getSong", params={**subsonic_auth(username, token, salt), "id": song_id}
+        )
+        return response.json()["subsonic-response"].get("song")
+    except Exception:
+        raise HTTPException(502, "Navidrome n’a pas répondu.")
+
+
+def _first_tag(audio, *keys: str) -> str:
+    for key in keys:
+        values = audio.get(key)
+        if values:
+            return str(values[0]).strip().casefold()
+    return ""
+
+
+def find_song_files(song: dict) -> list[Path]:
+    """The files in the music folder whose tags match the song, never anything outside it."""
+    from mutagen import File as AudioFile
+
+    root = MUSIC_DIR.resolve()
+    title = str(song.get("title", "")).strip().casefold()
+    album = str(song.get("album", "")).strip().casefold()
+    artists = {str(song.get("artist", "")).strip().casefold(), str(song.get("albumArtist", "")).strip().casefold()}
+    artists.discard("")
+    duration = song.get("duration")
+    suffix = f".{str(song.get('suffix', '')).lower()}"
+
+    matches: list[Path] = []
+    for file in root.rglob("*"):
+        if not file.is_file() or file.is_symlink() or file.suffix.lower() not in AUDIO_SUFFIXES:
+            continue
+        if suffix != "." and file.suffix.lower() != suffix:
+            continue
+        try:
+            audio = AudioFile(file, easy=True)
+        except Exception:
+            continue
+        if audio is None or _first_tag(audio, "title") != title or _first_tag(audio, "album") != album:
+            continue
+        if artists and not ({_first_tag(audio, "artist"), _first_tag(audio, "albumartist")} & artists):
+            continue
+        if duration and getattr(audio.info, "length", None) and abs(audio.info.length - float(duration)) > 3:
+            continue
+        resolved = file.resolve()
+        if resolved.is_relative_to(root):
+            matches.append(resolved)
+    return matches
+
+
+def remove_empty_parents(folder: Path) -> None:
+    """Drops the artist and album folders a deleted song leaves empty."""
+    root = MUSIC_DIR.resolve()
+    folder = folder.resolve()
+    while folder != root and folder.is_relative_to(root):
+        try:
+            folder.rmdir()
+        except OSError:
+            return
+        folder = folder.parent
+
+
 # MARK: - Streaming preview
 
 # The player issues many range requests per song; validating each one against
@@ -288,7 +477,7 @@ async def resolve_stream_url(video_id: str) -> str:
             "no_warnings": True,
             "format": "140/bestaudio[ext=m4a]/bestaudio",
             "socket_timeout": 20,
-        }
+            }
         with yt_dlp.YoutubeDL(options) as downloader:
             info = downloader.extract_info(f"https://music.youtube.com/watch?v={video_id}", download=False)
         return info["url"]
