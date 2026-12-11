@@ -1,0 +1,6 @@
+.DS_Store
+server/dev-music/
+server/dev-data/
+app/build/
+app/*.xcodeproj/
+xcuserdata/

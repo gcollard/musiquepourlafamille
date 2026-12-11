@@ -1,0 +1,52 @@
+name: MusiqueFamille
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  developmentLanguage: fr
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  MusiqueFamille:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.codelion.musiquepourlafamille
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Musique
+        CFBundleDevelopmentRegion: fr
+        CFBundleLocalizations: [fr]
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIUserInterfaceStyle: Dark
+        # Keeps playing with the screen locked or in another app.
+        UIBackgroundModes: [audio]
+        # Plain HTTP only for a test server on the local network; see ServerAddress.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: Pour se connecter à un serveur de musique sur le réseau local.
+  MusiqueFamilleTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: MusiqueFamille
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  MusiqueFamille:
+    build:
+      targets:
+        MusiqueFamille: all
+    test:
+      targets: [MusiqueFamilleTests]

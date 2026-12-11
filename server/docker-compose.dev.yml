@@ -1,0 +1,24 @@
+# Local test server only. The VPS setup (with HTTPS) comes in milestone 5.
+services:
+  navidrome:
+    image: deluan/navidrome:0.65.0
+    ports:
+      # BIND_ADDRESS=0.0.0.0 makes it reachable from a phone on the same Wi-Fi.
+      - "${BIND_ADDRESS:-127.0.0.1}:4533:4533"
+    env_file: dev.env
+    volumes:
+      - ./dev-music:/music:ro
+      - ./dev-data:/data
+
+  # YouTube Music import: search, download with yt-dlp, tag, drop in the music folder.
+  # Listens on port 4534, one more than Navidrome; the app expects that convention.
+  importer:
+    build: ./importer
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:4534:4534"
+    environment:
+      NAVIDROME_URL: http://navidrome:4533
+    depends_on:
+      - navidrome
+    volumes:
+      - ./dev-music:/music:rw

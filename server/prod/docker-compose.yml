@@ -1,0 +1,32 @@
+# Production setup for the VPS (copied to /opt/musique). Both services listen on
+# localhost only: nginx is the public side (HTTPS, m.gcollard.com).
+# Secrets live in .env next to this file, never in the repository.
+services:
+  navidrome:
+    image: deluan/navidrome:0.65.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4533:4533"
+    env_file: .env
+    environment:
+      ND_ENABLEINSIGHTSCOLLECTOR: "false"
+      ND_SCANSCHEDULE: "@every 15m"
+      ND_LOGLEVEL: info
+    volumes:
+      - ./music:/music:ro
+      - ./data:/data
+    mem_limit: 400m
+
+  # YouTube Music import: reached by the app at https://m.gcollard.com/import/
+  importer:
+    build: ./importer
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4534:4534"
+    environment:
+      NAVIDROME_URL: http://navidrome:4533
+    depends_on:
+      - navidrome
+    volumes:
+      - ./music:/music:rw
+    mem_limit: 500m
