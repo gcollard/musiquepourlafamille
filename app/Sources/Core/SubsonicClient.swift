@@ -128,11 +128,32 @@ struct SubsonicClient: Sendable {
         return response.albumList2.album ?? []
     }
 
-    func search(_ query: String) async throws -> SearchResult {
+    func search(_ query: String, artistCount: Int = 5, albumCount: Int = 10, songCount: Int = 30) async throws -> SearchResult {
         let response: SearchResponse = try await get("search3", [
-            "query": query, "artistCount": "5", "albumCount": "10", "songCount": "30",
+            "query": query, "artistCount": "\(artistCount)", "albumCount": "\(albumCount)", "songCount": "\(songCount)",
         ])
         return response.searchResult3
+    }
+
+    // MARK: Suggestions
+
+    /// Songs of the library that sound like this one. Needs the server to know similar artists
+    /// (Last.fm); without it the list is short or empty.
+    func similarSongs(to id: String, count: Int = 40) async throws -> [Song] {
+        let response: SimilarSongsResponse = try await get("getSimilarSongs2", ["id": id, "count": String(count)])
+        return response.similarSongs2.song ?? []
+    }
+
+    /// Random songs, optionally of one genre and/or released between two years.
+    func randomSongs(size: Int = 40, genre: String? = nil, years: ClosedRange<Int>? = nil) async throws -> [Song] {
+        var parameters = ["size": String(size)]
+        parameters["genre"] = genre
+        if let years {
+            parameters["fromYear"] = String(years.lowerBound)
+            parameters["toYear"] = String(years.upperBound)
+        }
+        let response: RandomSongsResponse = try await get("getRandomSongs", parameters)
+        return response.randomSongs.song ?? []
     }
 
     // MARK: Playlists
@@ -288,6 +309,16 @@ private struct ArtistsResponse: Decodable {
 private struct ArtistResponse: Decodable { let artist: Artist }
 
 private struct SearchResponse: Decodable { let searchResult3: SearchResult }
+
+private struct SimilarSongsResponse: Decodable {
+    struct List: Decodable { let song: [Song]? }
+    let similarSongs2: List
+}
+
+private struct RandomSongsResponse: Decodable {
+    struct List: Decodable { let song: [Song]? }
+    let randomSongs: List
+}
 
 private struct PlaylistsResponse: Decodable {
     struct List: Decodable { let playlist: [Playlist]? }

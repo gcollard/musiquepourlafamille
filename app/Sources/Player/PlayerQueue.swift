@@ -109,6 +109,24 @@ struct PlayerQueue: Codable, Equatable, Sendable {
         }
     }
 
+    /// Plays the song now, keeping the rest of the queue after it.
+    mutating func playNow(_ song: Song) {
+        let item = QueueItem(song)
+        guard let currentIndex, let current else { return start(with: [item]) }
+        items.insert(item, at: currentIndex + 1)
+        if let position = unshuffled?.firstIndex(of: current) {
+            unshuffled?.insert(item, at: position + 1)
+        }
+        self.currentIndex = currentIndex + 1
+    }
+
+    /// Swaps a song for another everywhere it is queued, keeping each place (and the one playing).
+    mutating func replaceSong(id: String, with song: Song) {
+        let swap = { (item: QueueItem) in item.song.id == id ? QueueItem(song, id: item.id) : item }
+        items = items.map(swap)
+        unshuffled = unshuffled?.map(swap)
+    }
+
     mutating func append(_ songs: [Song]) {
         let new = songs.map { QueueItem($0) }
         guard currentIndex != nil else { return start(with: new) }
@@ -130,6 +148,26 @@ struct PlayerQueue: Codable, Equatable, Sendable {
         let removed = Set(offsets.map { items[base + $0].id })
         items.removeAll { removed.contains($0.id) }
         unshuffled?.removeAll { removed.contains($0.id) }
+    }
+
+    /// Takes every place of these songs out. When the current one goes, the next song takes its
+    /// place (or the previous one at the end of the queue).
+    mutating func removeSongs(ids: Set<String>) {
+        guard let currentIndex else {
+            items.removeAll { ids.contains($0.song.id) }
+            return
+        }
+        let before = items[..<currentIndex].filter { ids.contains($0.song.id) }.count
+        let currentGoes = ids.contains(items[currentIndex].song.id)
+        items.removeAll { ids.contains($0.song.id) }
+        unshuffled?.removeAll { ids.contains($0.song.id) }
+        if items.isEmpty {
+            self.currentIndex = nil
+            unshuffled = nil
+        } else {
+            let position = currentIndex - before
+            self.currentIndex = currentGoes ? min(position, items.count - 1) : position
+        }
     }
 
     mutating func clearUpNext() {

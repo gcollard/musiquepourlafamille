@@ -130,6 +130,55 @@ private func values(_ name: String, in url: URL) -> [String] {
         #expect(await library.createPlaylist(name: "Route") == nil)
         #expect(library.errorMessage == SubsonicError.unreachable.errorDescription)
     }
+
+    private func importer(status: Int = 200, body: String, sent: SentBody = SentBody()) -> ImporterClient {
+        ImporterClient(credentials: Credentials(
+            serverURL: URL(string: "https://musique.example.com")!, username: "admin", password: "x", salt: "abc"
+        )) { request in
+            sent.request = request
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            return (Data(body.utf8), response)
+        }
+    }
+
+    @Test func deletesTheSongsFilesFromTheServer() async {
+        let library = LibraryModel(client: FakeServer().client)
+        let sent = SentBody()
+        let deletion = LibraryModel.PendingDeletion(title: "x") { [Song(id: "a", title: "A"), Song(id: "b", title: "B")] }
+
+        let removed = await library.deleteFromServer(
+            deletion, importer: importer(body: #"{"deleted":["a","b"],"missing":[]}"#, sent: sent)
+        )
+        #expect(removed == ["a", "b"])
+        #expect(library.errorMessage == nil)
+        #expect(library.serverRevision == 1)
+        #expect(sent.request?.url?.path == "/import/api/delete")
+        #expect(sent.request?.httpMethod == "POST")
+        #expect(sent.request?.httpBody == Data(#"{"ids":["a","b"]}"#.utf8))
+    }
+
+    @Test func tellsWhenAFileCouldNotBeFound() async {
+        let library = LibraryModel(client: FakeServer().client)
+        let deletion = LibraryModel.PendingDeletion(title: "x") { [Song(id: "a", title: "A")] }
+        let removed = await library.deleteFromServer(deletion, importer: importer(body: #"{"deleted":[],"missing":["a"]}"#))
+        #expect(removed.isEmpty)
+        #expect(library.serverRevision == 0)
+        #expect(library.errorMessage?.contains("introuvable") == true)
+    }
+
+    @Test func reportsThatOnlyAdministratorsMayDelete() async {
+        let library = LibraryModel(client: FakeServer().client)
+        let deletion = LibraryModel.PendingDeletion(title: "x") { [Song(id: "a", title: "A")] }
+        let removed = await library.deleteFromServer(
+            deletion, importer: importer(status: 403, body: #"{"detail":"Seul un administrateur peut supprimer des fichiers du serveur."}"#)
+        )
+        #expect(removed.isEmpty)
+        #expect(library.errorMessage?.contains("administrateur") == true)
+    }
+}
+
+private final class SentBody: @unchecked Sendable {
+    var request: URLRequest?
 }
 
 /// Runs only when the local test server is up (see server/docker-compose.dev.yml).

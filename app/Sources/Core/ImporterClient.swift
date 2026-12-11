@@ -53,15 +53,27 @@ struct ImporterClient: Sendable {
 
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
+    /// Sends a file as the body of the request.
+    typealias Uploader = @Sendable (URLRequest, URL) async throws -> (Data, URLResponse)
+
     let credentials: Credentials
     private let transport: Transport
+    private let uploader: Uploader
 
-    init(credentials: Credentials, transport: @escaping Transport = { request in
-        let (data, response) = try await URLSession.shared.data(for: request)
-        return (data, response)
-    }) {
+    init(
+        credentials: Credentials,
+        transport: @escaping Transport = { request in
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return (data, response)
+        },
+        uploader: @escaping Uploader = { request, file in
+            let (data, response) = try await URLSession.shared.upload(for: request, fromFile: file)
+            return (data, response)
+        }
+    ) {
         self.credentials = credentials
         self.transport = transport
+        self.uploader = uploader
     }
 
     // MARK: - Endpoints
@@ -82,6 +94,51 @@ struct ImporterClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let data = try await send(request)
         return try decode(JobResponse.self, data).jobId
+    }
+
+    /// Sends the audio the phone downloaded from YouTube. The server converts it to mp3, tags it with
+    /// what the search showed, files it in the library and asks Navidrome to scan.
+    func upload(_ song: YouTubeSong, audio file: URL) async throws {
+        do {
+            let (data, response) = try await uploader(uploadRequest(for: song), file)
+            try checkUpload(data, response)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch let error as ImporterError {
+            throw error
+        } catch {
+            throw ImporterError.unreachable
+        }
+    }
+
+    /// The upload request, also used by the background uploader (the audio goes in the body).
+    func uploadRequest(for song: YouTubeSong) -> URLRequest {
+        var details = ["videoId": song.videoId, "title": song.title, "artist": song.artist]
+        if let album = song.album { details["album"] = album }
+        if let cover = song.thumbnailUrl { details["thumbnailUrl"] = cover }
+        var request = URLRequest(url: url("api/upload", details))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 180
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        return request
+    }
+
+    /// Throws the server's reason when an upload was refused.
+    func checkUpload(_ data: Data, _ response: URLResponse) throws {
+        _ = try validated(data, response)
+    }
+
+    /// Deletes the songs' files from the server's music folder, for the whole family.
+    /// Only an administrator account may; the server finds each file by its tags.
+    func deleteSongs(ids: [String]) async throws -> DeleteResult {
+        var request = URLRequest(url: url("api/delete", [:]))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 120  // the server looks through the whole music folder
+        request.httpBody = try JSONEncoder().encode(["ids": ids])
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return try decode(DeleteResult.self, try await send(request))
     }
 
     /// Where the import stands: downloading, tagging, scanning, done or failed.
@@ -172,10 +229,14 @@ struct ImporterClient: Sendable {
             throw ImporterError.unreachable
         }
 
+        return try validated(data, response)
+    }
+
+    private func validated(_ data: Data, _ response: URLResponse) throws -> Data {
         if let http = response as? HTTPURLResponse {
             switch http.statusCode {
             case 200..<300: return data
-            case 401, 403: throw ImporterError.wrongCredentials
+            case 401: throw ImporterError.wrongCredentials
             default:
                 let detail = try? JSONDecoder().decode(DetailResponse.self, from: data).detail
                 throw ImporterError.server(detail ?? "HTTP \(http.statusCode)")
@@ -197,6 +258,12 @@ struct ImporterClient: Sendable {
 
 private struct SearchResponse: Decodable {
     let results: [YouTubeSong]
+}
+
+/// Which songs the server deleted, and which it could not find on disk.
+struct DeleteResult: Decodable, Sendable, Equatable {
+    let deleted: [String]
+    let missing: [String]
 }
 
 private struct JobResponse: Decodable {

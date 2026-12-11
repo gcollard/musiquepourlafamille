@@ -130,10 +130,16 @@ struct ItemMenu: View {
         switch item {
         case .song(let song):
             FavoriteButton(isFavorite: library.isFavorite(song)) { await library.toggleFavorite(song) }
+            if !ImporterClient.isPreviewID(song.id) {
+                Button("Playlists inspirées de ce titre", systemImage: "sparkles") { library.pendingInspiration = song }
+            }
             if downloads.isSingle(song.id) {
                 Button("Supprimer le téléchargement", systemImage: "trash") { downloads.removeSingle(song.id) }
             } else if downloads.state(of: song.id) == .none {
                 Button("Télécharger", systemImage: "arrow.down.circle") { downloads.download(song) }
+            }
+            Button("Supprimer du serveur…", systemImage: "trash.slash", role: .destructive) {
+                library.pendingDeletion = .init(title: song.title, songs: songs)
             }
         case .album(let album):
             FavoriteButton(isFavorite: library.isFavorite(album)) { await library.toggleFavorite(album) }
@@ -143,6 +149,9 @@ struct ItemMenu: View {
                 Button("Télécharger l’album", systemImage: "arrow.down.circle") {
                     Task { await downloads.download(album: album) }
                 }
+            }
+            Button("Supprimer du serveur…", systemImage: "trash.slash", role: .destructive) {
+                library.pendingDeletion = .init(title: album.name, songs: songs)
             }
         }
     }

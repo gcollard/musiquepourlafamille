@@ -20,9 +20,9 @@ struct YouTubeMusicDirect: Sendable {
     // MARK: - Request
 
     /// The public web key of music.youtube.com, used by every YouTube Music client.
-    private static let url = URL(
-        string: "https://music.youtube.com/youtubei/v1/search?alt=json&key=AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30&prettyPrint=false"
-    )!
+    private static func url(_ method: String) -> URL {
+        URL(string: "https://music.youtube.com/youtubei/v1/\(method)?alt=json&key=AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30&prettyPrint=false")!
+    }
     /// The "songs" filter, as the web app encodes it.
     private static let songsFilter = "EgWKAQIIAWoMEA4QChADEAQQCRAF"
 
@@ -35,26 +35,45 @@ struct YouTubeMusicDirect: Sendable {
     }()
 
     func search(_ query: String) async throws -> [YouTubeSong] {
-        var request = URLRequest(url: Self.url)
+        let body = RequestBody(context: Self.context, query: query, params: Self.songsFilter)
+        let data = try await post("search", body)
+        do {
+            return Self.songs(in: try JSONDecoder().decode(SearchResponse.self, from: data))
+        } catch {
+            throw YouTubeDirectError.invalidResponse
+        }
+    }
+
+    /// The songs YouTube Music plays after this one in its "radio" (the first is the song itself).
+    func radio(videoID: String) async throws -> [YouTubeSong] {
+        let body = RadioRequestBody(context: Self.context, videoId: videoID, playlistId: "RDAMVM" + videoID)
+        let data = try await post("next", body)
+        do {
+            return Self.songs(in: try JSONDecoder().decode(RadioResponse.self, from: data))
+        } catch {
+            throw YouTubeDirectError.invalidResponse
+        }
+    }
+
+    private static let context = RequestContext(
+        client: .init(clientName: "WEB_REMIX", clientVersion: clientVersion, hl: "fr"), user: .init()
+    )
+
+    private func post(_ method: String, _ body: some Encodable) async throws -> Data {
+        var request = URLRequest(url: Self.url(method))
         request.httpMethod = "POST"
         request.timeoutInterval = 10
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("https://music.youtube.com", forHTTPHeaderField: "Origin")
         request.setValue("67", forHTTPHeaderField: "X-YouTube-Client-Name")
         request.setValue(Self.clientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
-        request.httpBody = try JSONEncoder().encode(
-            RequestBody(context: .init(client: .init(clientName: "WEB_REMIX", clientVersion: Self.clientVersion, hl: "fr"), user: .init()), query: query, params: Self.songsFilter)
-        )
+        request.httpBody = try JSONEncoder().encode(body)
 
         let (data, response) = try await transport(request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw YouTubeDirectError.server(http.statusCode)
         }
-        do {
-            return Self.songs(in: try JSONDecoder().decode(SearchResponse.self, from: data))
-        } catch {
-            throw YouTubeDirectError.invalidResponse
-        }
+        return data
     }
 
     // MARK: - Response parsing
@@ -98,13 +117,46 @@ struct YouTubeMusicDirect: Sendable {
         }
     }
 
+    /// The songs of a radio. Its rows are queue entries: the byline holds the artist, the album
+    /// (when it is a song and not a video) and view counts, and the length is a field of its own.
+    private static func songs(in response: RadioResponse) -> [YouTubeSong] {
+        let panel = response.contents?
+            .singleColumnMusicWatchNextResultsRenderer?
+            .tabbedRenderer?
+            .watchNextTabbedResultsRenderer?
+            .tabs?.first?
+            .tabRenderer?
+            .content?
+            .musicQueueRenderer?
+            .content?
+            .playlistPanelRenderer
+        return (panel?.contents ?? []).compactMap { entry -> YouTubeSong? in
+            guard let row = entry.playlistPanelVideoRenderer,
+                  let videoID = row.videoId,
+                  let title = row.title?.runs?.compactMap(\.text).joined(), !title.isEmpty,
+                  let length = row.lengthText?.runs?.first?.text, let durationSeconds = seconds(length)
+            else { return nil }
+            let metadata = parseRuns(row.longBylineText?.runs ?? [])
+            return YouTubeSong(
+                videoId: videoID,
+                title: title,
+                artist: metadata.artist ?? "Artiste inconnu",
+                album: metadata.album,
+                durationSeconds: durationSeconds,
+                thumbnailUrl: largestThumbnail(row.thumbnail)
+            )
+        }
+    }
+
     /// The metadata runs ("Artiste • Album • 4:28") are locale-dependent, so each
     /// run is classified by what it is — like ytmusicapi does — rather than by position.
     private static func parseRuns(_ runs: [SearchResponse.Run]) -> (artist: String?, album: String?, duration: Int?) {
         var runs = runs
-        // A type specifier ("Chanson • Artiste") shows up as an unlinked first run
-        // followed by a separator: drop it so it is not read as an artist.
-        if runs.count > 2, runs[0].navigationEndpoint == nil, runs[1].text == " • " {
+        // A type specifier ("Chanson • Artiste") shows up as an unlinked first run followed by a
+        // separator: drop it so it is not read as an artist. Only known labels: an artist without
+        // a channel is unlinked too, and must stay.
+        if runs.count > 2, runs[0].navigationEndpoint == nil, runs[1].text == " • ",
+           typeLabels.contains((runs[0].text ?? "").lowercased()) {
             runs.removeFirst(2)
         }
         var artist: String?
@@ -130,6 +182,11 @@ struct YouTubeMusicDirect: Sendable {
         return (artist, album, duration)
     }
 
+    /// What YouTube Music writes before the artist in mixed results, in French and English.
+    private static let typeLabels: Set<String> = [
+        "chanson", "titre", "song", "vidéo", "video", "single", "album", "ep", "épisode", "episode", "podcast",
+    ]
+
     private static func seconds(_ duration: String) -> Int? {
         let parts = duration.split(separator: ":").compactMap { Int($0) }
         guard !parts.isEmpty, parts.allSatisfy({ $0 >= 0 }) else { return nil }
@@ -137,7 +194,11 @@ struct YouTubeMusicDirect: Sendable {
     }
 
     private static func largestThumbnail(_ thumbnail: SearchResponse.Thumbnail?) -> String? {
-        guard let url = thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails?
+        largestThumbnail(thumbnail?.musicThumbnailRenderer?.thumbnail)
+    }
+
+    private static func largestThumbnail(_ thumbnails: SearchResponse.Thumbnails?) -> String? {
+        guard let url = thumbnails?.thumbnails?
             .max(by: { ($0.width ?? 0) < ($1.width ?? 0) })?.url
         else { return nil }
         // Thumbnails are often protocol-relative ("//lh3…").
@@ -160,15 +221,9 @@ enum YouTubeDirectError: LocalizedError, Equatable {
 // MARK: - Request body
 
 private extension YouTubeMusicDirect {
-    struct RequestBody: Encodable {
-        let context: Context
-        let query: String
-        let params: String
-
-        struct Context: Encodable {
-            let client: Client
-            let user: Empty
-        }
+    struct RequestContext: Encodable {
+        let client: Client
+        let user: Empty
 
         struct Client: Encodable {
             let clientName: String
@@ -178,9 +233,50 @@ private extension YouTubeMusicDirect {
 
         struct Empty: Encodable {}
     }
+
+    struct RequestBody: Encodable {
+        let context: RequestContext
+        let query: String
+        let params: String
+    }
+
+    /// What ytmusicapi sends for a radio: the "RDAMVM" playlist is YouTube Music's automatic mix of a song.
+    struct RadioRequestBody: Encodable {
+        let context: RequestContext
+        let videoId: String
+        let playlistId: String
+        var isAudioOnly = true
+        var tunerSettingValue = "AUTOMIX_SETTING_NORMAL"
+        var enablePersistentPlaylistPanel = true
+        var params = "wAEB"
+    }
 }
 
 // MARK: - Response shapes (only the paths that are read)
+
+private struct RadioResponse: Decodable {
+    let contents: Contents?
+
+    struct Contents: Decodable { let singleColumnMusicWatchNextResultsRenderer: Single? }
+    struct Single: Decodable { let tabbedRenderer: Tabbed? }
+    struct Tabbed: Decodable { let watchNextTabbedResultsRenderer: Results? }
+    struct Results: Decodable { let tabs: [Tab]? }
+    struct Tab: Decodable { let tabRenderer: TabRenderer? }
+    struct TabRenderer: Decodable { let content: Content? }
+    struct Content: Decodable { let musicQueueRenderer: Queue? }
+    struct Queue: Decodable { let content: QueueContent? }
+    struct QueueContent: Decodable { let playlistPanelRenderer: Panel? }
+    struct Panel: Decodable { let contents: [Entry]? }
+    struct Entry: Decodable { let playlistPanelVideoRenderer: Row? }
+
+    struct Row: Decodable {
+        let videoId: String?
+        let title: SearchResponse.Text?
+        let longBylineText: SearchResponse.Text?
+        let lengthText: SearchResponse.Text?
+        let thumbnail: SearchResponse.Thumbnails?
+    }
+}
 
 private struct SearchResponse: Decodable {
     let contents: Contents?

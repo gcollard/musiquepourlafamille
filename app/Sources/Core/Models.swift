@@ -26,11 +26,14 @@ struct Song: Codable, Identifiable, Hashable, Sendable {
     let suffix: String?
     /// Kilobits per second of the original file.
     let bitRate: Int?
+    /// From the file's tags; nil when untagged. Used to suggest similar songs.
+    let genre: String?
+    let year: Int?
 
     init(
         id: String, title: String, artist: String? = nil, album: String? = nil, albumId: String? = nil,
         coverArt: String? = nil, track: Int? = nil, discNumber: Int? = nil, duration: Int? = nil,
-        suffix: String? = nil, bitRate: Int? = nil
+        suffix: String? = nil, bitRate: Int? = nil, genre: String? = nil, year: Int? = nil
     ) {
         self.id = id
         self.title = title
@@ -43,6 +46,8 @@ struct Song: Codable, Identifiable, Hashable, Sendable {
         self.duration = duration
         self.suffix = suffix
         self.bitRate = bitRate
+        self.genre = genre
+        self.year = year
     }
 
     var formattedDuration: String {

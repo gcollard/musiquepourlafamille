@@ -122,14 +122,14 @@ private final class MemoryStore: CredentialStore, @unchecked Sendable {
         let store = MemoryStore()
         let refused = AppSession(store: store, player: player(), makeClient: { _ in
             client(returning: #"{"subsonic-response":{"status":"failed","error":{"code":40}}}"#)
-        }, makeDownloads: { _ in nil })
+        }, makeDownloads: { _ in nil }, makeImports: { _ in nil })
         await #expect(throws: SubsonicError.wrongCredentials) {
             try await refused.logIn(address: "example.com", username: "famille", password: "nope")
         }
         #expect(store.saved == nil)
         #expect(refused.client == nil)
 
-        let accepted = AppSession(store: store, player: player(), makeClient: { _ in client(returning: ok()) }, makeDownloads: { _ in nil })
+        let accepted = AppSession(store: store, player: player(), makeClient: { _ in client(returning: ok()) }, makeDownloads: { _ in nil }, makeImports: { _ in nil })
         try await accepted.logIn(address: "example.com", username: " famille ", password: "sesame")
         #expect(store.saved?.username == "famille")
         #expect(accepted.client != nil)

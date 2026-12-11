@@ -117,6 +117,79 @@ private func ids(_ items: [QueueItem]) -> [String] {
     }
 }
 
+@Suite struct RemoveSongsTests {
+    @Test func theNextSongTakesTheRemovedOnesPlace() {
+        var queue = PlayerQueue()
+        queue.replace(with: songs(5), startingAt: 2)
+        queue.removeSongs(ids: ["s1", "s3"])
+        #expect(ids(queue.items) == ["s2", "s4", "s5"])
+        #expect(queue.current?.song.id == "s4")
+    }
+
+    @Test func thePreviousSongPlaysWhenTheLastOneGoes() {
+        var queue = PlayerQueue()
+        queue.replace(with: songs(3), startingAt: 2)
+        queue.removeSongs(ids: ["s3"])
+        #expect(queue.current?.song.id == "s2")
+        queue.removeSongs(ids: ["s1", "s2"])
+        #expect(queue.isEmpty)
+        #expect(queue.current == nil)
+    }
+
+    @Test func keepsTheCurrentSongWhenOthersGo() {
+        var queue = PlayerQueue()
+        queue.replace(with: songs(4), startingAt: 1)
+        queue.setShuffled(true)
+        let playing = queue.current?.song.id
+        queue.removeSongs(ids: Set(songs(4).map(\.id).filter { $0 != playing }))
+        #expect(ids(queue.items) == [playing])
+        queue.setShuffled(false)
+        #expect(ids(queue.items) == [playing])
+    }
+}
+
+@MainActor
+@Suite struct UnplayableSongTests {
+    /// A song the player cannot read (its file was deleted from the server) used to be reloaded
+    /// endlessly: the error blinked, and the app was eventually killed.
+    @Test func aSongThatCannotPlayIsNotReloadedOverAndOver() async throws {
+        let store = PlaybackStore(fileURL: URL.temporaryDirectory.appending(path: "playback-\(UUID().uuidString).json"))
+        defer { store.clear() }
+        let broken = URL.temporaryDirectory.appending(path: "broken-\(UUID().uuidString).mp3")
+        try Data("not audio".utf8).write(to: broken)
+        defer { try? FileManager.default.removeItem(at: broken) }
+
+        let player = PlayerModel(store: store)
+        player.start()  // follows the AVQueuePlayer, where the loop happened
+        var loads = 0
+        player.localFile = { _ in
+            loads += 1
+            return broken
+        }
+        player.play([Song(id: "gone", title: "Supprimé")])
+        for _ in 0..<40 where player.errorMessage == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(player.errorMessage == "Impossible de lire « Supprimé »." )
+        try await Task.sleep(for: .seconds(1))
+        #expect(loads <= 2)
+        #expect(player.errorMessage != nil)
+        #expect(!player.isPlaying)
+    }
+
+    @Test func deletedSongsLeaveTheQueue() {
+        let store = PlaybackStore(fileURL: URL.temporaryDirectory.appending(path: "playback-\(UUID().uuidString).json"))
+        defer { store.clear() }
+        let player = PlayerModel(store: store)
+        player.addToQueue(songs(3))
+        player.pause()
+        player.removeSongs(ids: ["s1"])
+        #expect(player.current?.id == "s2")
+        player.removeSongs(ids: ["s2", "s3"])
+        #expect(player.current == nil)
+    }
+}
+
 @Suite struct StreamingTests {
     private let client = SubsonicClient(credentials: Credentials(
         serverURL: URL(string: "https://musique.example.com")!, username: "famille", password: "sesame", salt: "c19b2d"

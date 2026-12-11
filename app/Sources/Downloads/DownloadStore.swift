@@ -87,6 +87,13 @@ final class DownloadStore {
 
     func isSingle(_ songID: String) -> Bool { index.singles.contains(songID) }
 
+    /// Downloaded songs and albums matching the text, for searching with no connection.
+    func offlineSearch(_ text: String) -> SearchResult {
+        let songs = index.wanted.filter(index.isDownloaded).compactMap { index.songs[$0] }
+        let albums = index.collections.filter { $0.kind == .album }.compactMap { offlineAlbum(id: $0.itemID) }
+        return SearchModel.offlineResults(text, songs: songs, albums: albums)
+    }
+
     /// The album as saved, for when the server cannot be reached.
     func offlineAlbum(id: String) -> Album? {
         guard let saved = index.collection(.album, id) else { return nil }

@@ -8,6 +8,7 @@ private let searchBody = """
 {"musicShelfRenderer":{"contents":[
 {"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"hgGlDovNMog"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Englishman In New York"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Sting","navigationEndpoint":{"browseEndpoint":{"browseId":"UC-2Y8dXYbXHGQGYVywzPjAg"}}},{"text":" • "},{"text":"...Nothing Like The Sun","navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_z6OzUiiQWLE"}}},{"text":" • "},{"text":"4:28"}]}}}],"thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"//lh3.example.com/small.jpg","width":120},{"url":"//lh3.example.com/large.jpg","width":544}]}}}}},
 {"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"typSpec"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Ma chanson"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Chanson"},{"text":" • "},{"text":"Zoé","navigationEndpoint":{"browseEndpoint":{"browseId":"UCyyy"}}},{"text":" • "},{"text":"2:05"}]}}}]}},
+{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"noChannel"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Tron Legacy"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Artiste Sans Chaîne"},{"text":" • "},{"text":"LordIndigo","navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_x"}}},{"text":" • "},{"text":"3:51"}]}}}]}},
 {"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"noDuration"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Un album"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Quelqu'un"}]}}}]}}]}}]}}}}]}}}
 """
 
@@ -45,7 +46,7 @@ private func client(returning body: String, status: Int = 200, box: RequestBox =
 
     @Test func decodesSongRowsOfAnyLocale() async throws {
         let songs = try await client(returning: searchBody).search("sting")
-        #expect(songs.count == 2)
+        #expect(songs.count == 3)
 
         #expect(songs[0].videoId == "hgGlDovNMog")
         #expect(songs[0].title == "Englishman In New York")
@@ -62,6 +63,10 @@ private func client(returning body: String, status: Int = 200, box: RequestBox =
         #expect(songs[1].artist == "Zoé")
         #expect(songs[1].album == nil)
         #expect(songs[1].durationSeconds == 125)
+
+        // An artist without a YouTube channel is an unlinked first run too: it stays the artist.
+        #expect(songs[2].artist == "Artiste Sans Chaîne")
+        #expect(songs[2].album == "LordIndigo")
     }
 
     @Test func reportsAFailedYouTubeAsAnError() async {

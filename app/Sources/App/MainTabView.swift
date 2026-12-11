@@ -5,15 +5,17 @@ struct MainTabView: View {
 
     let client: SubsonicClient
     let downloads: DownloadStore
+    let imports: ImportCenter
     @Environment(PlayerModel.self) private var player
     @Environment(\.scenePhase) private var scenePhase
     @State private var library: LibraryModel
     @State private var selection = Tab.home
     @State private var isShowingPlayer = false
 
-    init(client: SubsonicClient, downloads: DownloadStore) {
+    init(client: SubsonicClient, downloads: DownloadStore, imports: ImportCenter) {
         self.client = client
         self.downloads = downloads
+        self.imports = imports
         _library = State(initialValue: LibraryModel(client: client))
     }
 
@@ -28,6 +30,24 @@ struct MainTabView: View {
                     .presentationDragIndicator(.visible)
             }
             .sheet(item: $library.pendingAddition) { AddToPlaylistSheet(songs: $0.songs) }
+            .sheet(item: $library.pendingInspiration) { InspiredPlaylistsSheet(client: client, seed: $0) }
+            .confirmationDialog(
+                "Supprimer du serveur ?",
+                isPresented: Binding(get: { library.pendingDeletion != nil }, set: { if !$0 { library.pendingDeletion = nil } }),
+                titleVisibility: .visible,
+                presenting: library.pendingDeletion
+            ) { deletion in
+                Button("Supprimer « \(deletion.title) »", role: .destructive) {
+                    Task {
+                        let removed = await library.deleteFromServer(deletion)
+                        for id in removed where downloads.isSingle(id) { downloads.removeSingle(id) }
+                        imports.forget(librarySongIDs: removed)
+                        player.removeSongs(ids: removed)
+                    }
+                }
+            } message: { deletion in
+                Text("Le fichier sera effacé du serveur pour toute la famille. Cette action est définitive.")
+            }
             .libraryErrorAlert()
             .alert("Téléchargement impossible", isPresented: Binding(
                 get: { downloads.errorMessage != nil }, set: { if !$0 { downloads.errorMessage = nil } }
@@ -38,6 +58,7 @@ struct MainTabView: View {
             }
             .environment(library)
             .environment(downloads)
+            .environment(imports)
             // For the hearts; the favorites screen reloads on its own.
             .task { try? await library.loadFavorites() }
             // Downloaded playlists pick up songs added since last time.
@@ -77,7 +98,7 @@ struct MainTabView: View {
                 .tabContent(inset: inset)
                 .tabItem { Label("Accueil", systemImage: "house") }
                 .tag(Tab.home)
-            SearchView(client: client)
+            SearchView(client: client, downloads: downloads)
                 .tabContent(inset: inset)
                 .tabItem { Label("Rechercher", systemImage: "magnifyingglass") }
                 .tag(Tab.search)

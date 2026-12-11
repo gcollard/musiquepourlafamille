@@ -89,6 +89,7 @@ struct NowPlayingView: View {
     @State private var dragPosition: Double?
     @State private var isShowingQueue = false
     @State private var addingToPlaylist: Song?
+    @State private var inspiringSong: Song?
     @Environment(LibraryModel.self) private var library
 
     var body: some View {
@@ -111,15 +112,18 @@ struct NowPlayingView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    let isFavorite = library.isFavorite(song)
-                    Button(isFavorite ? "Retirer des favoris" : "Ajouter aux favoris", systemImage: isFavorite ? "heart.fill" : "heart") {
-                        Task { await library.toggleFavorite(song) }
+                    // A YouTube Music preview is not on the server until its import ends.
+                    if !ImporterClient.isPreviewID(song.id) {
+                        let isFavorite = library.isFavorite(song)
+                        Button(isFavorite ? "Retirer des favoris" : "Ajouter aux favoris", systemImage: isFavorite ? "heart.fill" : "heart") {
+                            Task { await library.toggleFavorite(song) }
+                        }
+                        .labelStyle(.iconOnly)
+                        .font(.title2)
+                        .foregroundStyle(isFavorite ? Theme.accent : .white)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 44, height: 44)
                     }
-                    .labelStyle(.iconOnly)
-                    .font(.title2)
-                    .foregroundStyle(isFavorite ? Theme.accent : .white)
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 44, height: 44)
                 }
 
                 seekBar
@@ -147,6 +151,7 @@ struct NowPlayingView: View {
         .task(id: player.current?.coverArt) { await loadBackground() }
         .sheet(isPresented: $isShowingQueue) { QueueView(client: client) }
         .sheet(item: $addingToPlaylist) { song in AddToPlaylistSheet { [song] } }
+        .sheet(item: $inspiringSong) { InspiredPlaylistsSheet(client: client, seed: $0) }
         .libraryErrorAlert()
     }
 
@@ -162,8 +167,11 @@ struct NowPlayingView: View {
                 .lineLimit(1)
             Spacer()
             Menu("Plus", systemImage: "ellipsis") {
-                if let song = player.current {
+                if let song = player.current, !ImporterClient.isPreviewID(song.id) {
                     Button("Ajouter à une playlist…", systemImage: "music.note.list") { addingToPlaylist = song }
+                    Button("Playlists inspirées de ce titre", systemImage: "sparkles") { inspiringSong = song }
+                } else {
+                    Text("Ce titre s’ajoute à la bibliothèque…")
                 }
             }
             .labelStyle(.iconOnly)

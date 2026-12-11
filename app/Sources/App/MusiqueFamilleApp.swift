@@ -9,8 +9,8 @@ struct MusiqueFamilleApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if let client = session.client, let downloads = session.downloads {
-                    MainTabView(client: client, downloads: downloads)
+                if let client = session.client, let downloads = session.downloads, let imports = session.imports {
+                    MainTabView(client: client, downloads: downloads, imports: imports)
                 } else {
                     LoginView()
                 }
@@ -33,9 +33,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {
-        guard identifier == BackgroundDownloader.sessionIdentifier else { return completionHandler() }
-        BackgroundDownloader.shared.backgroundCompletion = completionHandler
-        BackgroundDownloader.shared.activate()
+        switch identifier {
+        case BackgroundDownloader.sessionIdentifier:
+            BackgroundDownloader.shared.backgroundCompletion = completionHandler
+            BackgroundDownloader.shared.activate()
+        case BackgroundUploader.sessionIdentifier:
+            // Imports sent to the server while the app was closed.
+            BackgroundUploader.shared.backgroundCompletion = completionHandler
+            BackgroundUploader.shared.activate()
+        default:
+            completionHandler()
+        }
     }
 }
 

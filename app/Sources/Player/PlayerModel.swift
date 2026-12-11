@@ -23,7 +23,7 @@ final class PlayerModel {
     /// The downloaded file for a song, played instead of streaming.
     var localFile: (@MainActor (Song) -> URL?)?
     /// The live stream for a song that is not on the server yet (a YouTube Music preview).
-    var previewStream: (@MainActor (Song) -> URL?)?
+    var previewStream: (@MainActor (Song) -> YouTubeStream?)?
 
     var current: Song? { queue.current?.song }
 
@@ -144,6 +144,34 @@ final class PlayerModel {
         if wasEmpty { loadCurrent(autoplay: true) }
     }
 
+    /// Plays the song right away without dropping what was queued after the current one.
+    func playNow(_ song: Song) {
+        queue.playNow(song)
+        loadCurrent(autoplay: true)
+    }
+
+    /// A YouTube Music preview became a library song: the queue points at the library from now on
+    /// (favorites, playlists, streaming from the server). The song playing goes on uninterrupted.
+    func replaceSong(id: String, with song: Song) {
+        guard queue.items.contains(where: { $0.song.id == id }) else { return }
+        queue.replaceSong(id: id, with: song)
+        updateNowPlaying()
+    }
+
+    /// Songs deleted from the server leave the queue; the one playing stops if it was one of them.
+    func removeSongs(ids: [String]) {
+        let ids = Set(ids)
+        guard queue.items.contains(where: { ids.contains($0.song.id) }) else { return }
+        let currentWasRemoved = queue.current.map { ids.contains($0.song.id) } ?? false
+        queue.removeSongs(ids: ids)
+        guard currentWasRemoved else { return }
+        if queue.isEmpty {
+            reset()
+        } else {
+            loadCurrent(autoplay: false)
+        }
+    }
+
     func addToQueue(_ songs: [Song]) {
         let wasEmpty = queue.current == nil
         queue.append(songs)
@@ -212,6 +240,9 @@ final class PlayerModel {
         preloaded = nil
         guard let item = queue.current, let playerItem = makePlayerItem(for: item.song) else {
             loadedItemID = nil
+            if let song = queue.current?.song, ImporterClient.isPreviewID(song.id) {
+                errorMessage = "Ce titre n’est plus disponible : relancez-le depuis Rechercher."
+            }
             return
         }
 
@@ -232,7 +263,11 @@ final class PlayerModel {
 
     private func makePlayerItem(for song: Song) -> AVPlayerItem? {
         if let file = localFile?(song) { return AVPlayerItem(url: file) }
-        if let preview = previewStream?(song) { return AVPlayerItem(url: preview) }
+        if ImporterClient.isPreviewID(song.id) {
+            // YouTube's link lasts a few hours; the server has no file under this id.
+            guard let preview = previewStream?(song) else { return nil }
+            return AVPlayerItem(asset: AVURLAsset(url: preview.url, options: preview.assetOptions))
+        }
         guard let client else { return nil }
         let maxBitRate = StreamingQuality.maxBitRate(onCellular: NetworkMonitor.shared.isExpensive)
         return AVPlayerItem(url: client.streamURL(for: song, maxBitRate: maxBitRate))
@@ -277,7 +312,10 @@ final class PlayerModel {
             preloadUpcoming()
             if let song = current { loadArtwork(for: song) }
             updateNowPlaying()
-        } else if item == nil, currentPlayerItem != nil {
+        } else if item == nil, let ended = currentPlayerItem {
+            // AVQueuePlayer also drops a song it cannot play. That is not the song ending: reloading
+            // it would fail again, over and over (the error blinked and the app ended up killed).
+            if ended.status == .failed || ended.error != nil { return }
             songEndedWithNothingNext()
         }
     }
@@ -289,18 +327,22 @@ final class PlayerModel {
                 let status = item.status
                 let seconds = item.duration.seconds
                 let message = item.error?.localizedDescription
-                Task { @MainActor in self?.statusChanged(status, duration: seconds, error: message) }
+                let id = ObjectIdentifier(item)
+                Task { @MainActor in self?.statusChanged(status, of: id, duration: seconds, error: message) }
             },
         ]
         let center = NotificationCenter.default
+        let id = ObjectIdentifier(item)
         itemNotifications = [
             center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.statusChanged(.failed, duration: 0, error: "lecture interrompue") }
+                MainActor.assumeIsolated { self?.statusChanged(.failed, of: id, duration: 0, error: "lecture interrompue") }
             },
         ]
     }
 
-    private func statusChanged(_ status: AVPlayerItem.Status, duration seconds: Double, error: String?) {
+    private func statusChanged(_ status: AVPlayerItem.Status, of item: ObjectIdentifier, duration seconds: Double, error: String?) {
+        // News about a song the player already left (it failed and the queue moved on).
+        guard currentPlayerItem.map(ObjectIdentifier.init) == item else { return }
         switch status {
         case .readyToPlay:
             guard player.currentItem === currentPlayerItem else { return }

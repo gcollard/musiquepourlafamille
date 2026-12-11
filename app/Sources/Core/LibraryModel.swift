@@ -11,6 +11,13 @@ final class LibraryModel {
         let songs: @Sendable () async throws -> [Song]
     }
 
+    /// Songs waiting for the user to confirm deleting their files from the server.
+    struct PendingDeletion: Identifiable {
+        let id = UUID()
+        let title: String
+        let songs: @Sendable () async throws -> [Song]
+    }
+
     let client: SubsonicClient
 
     /// Nil until loaded.
@@ -20,6 +27,11 @@ final class LibraryModel {
     private(set) var favoriteAlbumIDs: Set<String> = []
 
     var pendingAddition: PendingAddition?
+    var pendingDeletion: PendingDeletion?
+    /// The song whose "inspired by" playlists are being shown.
+    var pendingInspiration: Song?
+    /// Goes up each time files are deleted from the server, so screens showing the library can reload.
+    private(set) var serverRevision = 0
     /// A failed change, shown in an alert.
     var errorMessage: String?
 
@@ -107,6 +119,27 @@ final class LibraryModel {
 
     func delete(_ playlist: Playlist) async -> Bool {
         await change { try await self.client.deletePlaylist(id: playlist.id) } != nil
+    }
+
+    /// Deletes the files from the server's music folder (administrators only). Returns the ids that are gone.
+    func deleteFromServer(_ deletion: PendingDeletion, importer: ImporterClient? = nil) async -> [String] {
+        do {
+            let ids = try await deletion.songs().map(\.id)
+            let importer = importer ?? ImporterClient(credentials: client.credentials)
+            let result = try await importer.deleteSongs(ids: ids)
+            if !result.missing.isEmpty {
+                errorMessage = result.deleted.isEmpty
+                    ? "Le fichier est introuvable sur le serveur : il a peut-être déjà été supprimé."
+                    : "\(result.missing.count) titre(s) introuvable(s) sur le serveur."
+            }
+            if !result.deleted.isEmpty { serverRevision += 1 }
+            try? await loadPlaylists()
+            try? await loadFavorites()
+            return result.deleted
+        } catch {
+            report(error)
+            return []
+        }
     }
 
     /// Runs a change on the server, then reloads the playlists so counts and covers are current.
