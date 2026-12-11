@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Musique pour la famille — icône (vinyle au cœur)</title>
+  <rect width="1024" height="1024" fill="#E76F51"/>
+  <circle cx="512" cy="512" r="372" fill="#2B2B2B"/>
+  <circle cx="512" cy="512" r="296" fill="none" stroke="#4A4A4A" stroke-width="12"/>
+  <circle cx="512" cy="512" r="228" fill="none" stroke="#4A4A4A" stroke-width="12"/>
+  <circle cx="512" cy="512" r="150" fill="#FFF4E0"/>
+  <g transform="translate(512 512) scale(11.6) translate(-48 -48.9)">
+    <path d="M48 56 C40 51 39 45 43 43 C45.5 41.8 47.5 43 48 45 C48.5 43 50.5 41.8 53 43 C57 45 56 51 48 56Z" fill="#E76F51"/>
+  </g>
+</svg>

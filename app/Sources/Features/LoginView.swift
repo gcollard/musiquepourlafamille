@@ -18,9 +18,10 @@ struct LoginView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                Image(systemName: "music.note.house.fill")
-                    .font(.system(size: 64))
-                    .foregroundStyle(Theme.accent)
+                Image("Logo")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 96, height: 96)
                     .padding(.top, 48)
                     .accessibilityHidden(true)
                 Text("Musique pour la famille")

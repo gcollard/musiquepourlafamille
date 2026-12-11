@@ -40,6 +40,15 @@ struct HomeView: View {
                 }
             }
             .navigationTitle("Accueil")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Image("Logo")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 30, height: 30)
+                        .accessibilityHidden(true)
+                }
+            }
             .libraryDestinations(client: client)
         }
     }
